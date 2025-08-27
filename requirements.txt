@@ -1,0 +1,16 @@
+azure-core
+azure-identity
+azure-storage-blob
+azure-storage-file-datalake
+azure-synapse-artifacts
+azure-synapse-accesscontrol
+requests
+pandas
+numpy
+python-dotenv
+pyodbc
+sqlalchemy
+jupyter
+matplotlib
+seaborn
+plotly

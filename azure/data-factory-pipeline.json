@@ -1,0 +1,269 @@
+{
+    "name": "TweedeKamerDataPipeline",
+    "properties": {
+        "activities": [
+            {
+                "name": "ExtractPersonData",
+                "type": "Copy",
+                "dependsOn": [],
+                "policy": {
+                    "timeout": "7.00:00:00",
+                    "retry": 3,
+                    "retryIntervalInSeconds": 30
+                },
+                "typeProperties": {
+                    "source": {
+                        "type": "RestSource",
+                        "httpRequestTimeout": "00:10:00",
+                        "requestInterval": "00.00:00:01.000"
+                    },
+                    "sink": {
+                        "type": "DelimitedTextSink",
+                        "storeSettings": {
+                            "type": "AzureBlobFSWriteSettings"
+                        },
+                        "formatSettings": {
+                            "type": "DelimitedTextWriteSettings",
+                            "quoteAllText": true,
+                            "fileExtension": ".csv"
+                        }
+                    },
+                    "enableStaging": false
+                },
+                "inputs": [
+                    {
+                        "referenceName": "TweedeKamerPersonAPI",
+                        "type": "DatasetReference"
+                    }
+                ],
+                "outputs": [
+                    {
+                        "referenceName": "PersonDataLake",
+                        "type": "DatasetReference"
+                    }
+                ]
+            },
+            {
+                "name": "ExtractDocumentData",
+                "type": "Copy",
+                "dependsOn": [
+                    {
+                        "activity": "ExtractPersonData",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "policy": {
+                    "timeout": "7.00:00:00",
+                    "retry": 3,
+                    "retryIntervalInSeconds": 30
+                },
+                "typeProperties": {
+                    "source": {
+                        "type": "RestSource",
+                        "httpRequestTimeout": "00:20:00",
+                        "requestInterval": "00.00:00:01.000"
+                    },
+                    "sink": {
+                        "type": "DelimitedTextSink",
+                        "storeSettings": {
+                            "type": "AzureBlobFSWriteSettings"
+                        },
+                        "formatSettings": {
+                            "type": "DelimitedTextWriteSettings",
+                            "quoteAllText": true,
+                            "fileExtension": ".csv"
+                        }
+                    },
+                    "enableStaging": false
+                },
+                "inputs": [
+                    {
+                        "referenceName": "TweedeKamerDocumentAPI",
+                        "type": "DatasetReference"
+                    }
+                ],
+                "outputs": [
+                    {
+                        "referenceName": "DocumentDataLake",
+                        "type": "DatasetReference"
+                    }
+                ]
+            },
+            {
+                "name": "ProcessDataWithPython",
+                "type": "SynapseNotebook",
+                "dependsOn": [
+                    {
+                        "activity": "ExtractDocumentData",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "policy": {
+                    "timeout": "7.00:00:00",
+                    "retry": 2,
+                    "retryIntervalInSeconds": 30
+                },
+                "typeProperties": {
+                    "notebook": {
+                        "referenceName": "ProcessTweedeKamerData",
+                        "type": "NotebookReference"
+                    },
+                    "sparkPool": {
+                        "referenceName": "spark1",
+                        "type": "BigDataPoolReference"
+                    },
+                    "parameters": {
+                        "input_path": "/raw/",
+                        "output_path": "/processed/",
+                        "execution_date": {
+                            "value": "@pipeline().TriggerTime",
+                            "type": "Expression"
+                        }
+                    }
+                }
+            },
+            {
+                "name": "LoadToSynapse",
+                "type": "Copy",
+                "dependsOn": [
+                    {
+                        "activity": "ProcessDataWithPython",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "policy": {
+                    "timeout": "7.00:00:00",
+                    "retry": 3,
+                    "retryIntervalInSeconds": 30
+                },
+                "typeProperties": {
+                    "source": {
+                        "type": "DelimitedTextSource",
+                        "storeSettings": {
+                            "type": "AzureBlobFSReadSettings",
+                            "recursive": true,
+                            "wildcardFolderPath": "processed/productivity",
+                            "wildcardFileName": "*.csv",
+                            "enablePartitionDiscovery": false
+                        },
+                        "formatSettings": {
+                            "type": "DelimitedTextReadSettings"
+                        }
+                    },
+                    "sink": {
+                        "type": "SqlDWSink",
+                        "preCopyScript": "TRUNCATE TABLE staging.productivity_summary",
+                        "allowPolyBase": true,
+                        "polyBaseSettings": {
+                            "rejectType": "percentage",
+                            "rejectValue": 5
+                        }
+                    },
+                    "enableStaging": true,
+                    "stagingSettings": {
+                        "linkedServiceName": {
+                            "referenceName": "DataLakeStorage",
+                            "type": "LinkedServiceReference"
+                        },
+                        "path": "staging"
+                    }
+                },
+                "inputs": [
+                    {
+                        "referenceName": "ProcessedProductivityData",
+                        "type": "DatasetReference"
+                    }
+                ],
+                "outputs": [
+                    {
+                        "referenceName": "SynapseProductivityTable",
+                        "type": "DatasetReference"
+                    }
+                ]
+            },
+            {
+                "name": "UpdateDataWarehouse",
+                "type": "SqlServerStoredProcedure",
+                "dependsOn": [
+                    {
+                        "activity": "LoadToSynapse",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "policy": {
+                    "timeout": "7.00:00:00",
+                    "retry": 2,
+                    "retryIntervalInSeconds": 30
+                },
+                "typeProperties": {
+                    "storedProcedureName": "usp_UpdateProductivitySummary",
+                    "storedProcedureParameters": {
+                        "execution_date": {
+                            "value": {
+                                "value": "@pipeline().TriggerTime",
+                                "type": "Expression"
+                            },
+                            "type": "DateTime"
+                        }
+                    }
+                }
+            },
+            {
+                "name": "SendNotification",
+                "type": "WebActivity",
+                "dependsOn": [
+                    {
+                        "activity": "UpdateDataWarehouse",
+                        "dependencyConditions": [
+                            "Succeeded"
+                        ]
+                    }
+                ],
+                "policy": {
+                    "timeout": "7.00:00:00",
+                    "retry": 1,
+                    "retryIntervalInSeconds": 30
+                },
+                "typeProperties": {
+                    "url": "https://hooks.slack.com/YOUR_WEBHOOK_URL",
+                    "method": "POST",
+                    "headers": {
+                        "Content-Type": "application/json"
+                    },
+                    "body": {
+                        "text": "Tweede Kamer data pipeline completed successfully at @{pipeline().TriggerTime}"
+                    }
+                }
+            }
+        ],
+        "parameters": {
+            "data_date": {
+                "type": "string",
+                "defaultValue": "@formatDateTime(utcnow(), 'yyyy-MM-dd')"
+            },
+            "batch_size": {
+                "type": "int", 
+                "defaultValue": 250
+            }
+        },
+        "variables": {
+            "error_message": {
+                "type": "String"
+            },
+            "processed_records": {
+                "type": "String"
+            }
+        },
+        "annotations": [
+            "Tweede Kamer Parliament Data Processing Pipeline"
+        ]
+    }
+}
